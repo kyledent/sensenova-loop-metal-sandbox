@@ -1,5 +1,5 @@
 #!/bin/bash
-# Serve SenseNova Loop 9B Preview on Apple Silicon and use it from the pi coding agent, both under macOS sandboxes.
+# Serve SenseNova Loop 9B on Apple Silicon and use it from the pi coding agent, both under macOS sandboxes.
 #
 #   ./loop           set up if needed, start the server, open pi in this terminal
 #   ./loop doctor    prove that the sandboxes allow and refuse what they should
@@ -14,17 +14,16 @@ AGENT_HOME="$STATE/home"
 PID_FILE="$STATE/server.pid"
 LOG_FILE="$STATE/server.log"
 
-# The llama.cpp that runs this architecture: GuideboardLabs' fork, two commits on llama.cpp aa588a3. It has no releases,
-# so setup builds this commit. Stock llama.cpp refuses these files ("unknown model architecture: 'sensenova_loop'").
+# The llama.cpp that runs this architecture: GuideboardLabs' fork of llama.cpp aa588a3, with Metal kernels for the model's
+# routing. It has no releases, so setup builds this commit. Stock llama.cpp refuses these files ("unknown model
+# architecture: 'sensenova_loop'"), and this fork refuses the ones that SenseNova publishes, whose layout is another.
 LLAMA_REPO=https://github.com/GuideboardLabs/llama.cpp-sensenova-loop.git
-LLAMA_COMMIT=fad174ecd8bf22746a626c58e67e193f095aaa46
+LLAMA_COMMIT=e03f562a3808a828ffc1fd4b01ff85b66751c1e5
 LLAMA_SRC="$RUNTIME/llama-src"
-# Metal kernels for the fork's two routing ops, which it has for the CPU and Vulkan only. See docs/metal.md.
-METAL_PATCH="$ROOT/patches/0001-metal-mhc-route-and-merge.patch"
 
-# The quants: the fork author's GGUFs, made with its converter, text only. And one from lavendercomputing that keeps the
-# model's MTP head (block 56), in the same format, for speculative decoding: the only GGUF that has it.
-QUANTS="Q4_K_M Q4_0 Q3_K_M IQ3_M"
+# The quants of the full release: the fork author's GGUFs, made with its converter, text only. And drofn's 8GB-v3, in the
+# same format, which keeps the model's MTP head (block 56) for speculative decoding.
+QUANTS="Q4_K_M Q4_0 Q3_K_M Q4_K_MTP"
 MODEL_MARKER="$STATE/server.model"
 
 PI_PACKAGE=@mariozechner/pi-coding-agent
@@ -47,24 +46,22 @@ load_env() {
 # A quant, pinned by its repository's commit and the file's checksum. Sets the variables that name its file and where
 # it comes from, and HAS_MTP when the file holds the MTP head.
 load_quant() {
-    HF_REPO=guideboardlabs/SenseNova-Loop-9B-Preview-GGUF
-    HF_REVISION=7e9e0cf5b77d2fa9ccbca4091c411b47286d0afe
-    MODEL_FILE="SenseNova-Loop-9B-Preview-$1.gguf"
-    MODEL_PATH=$MODEL_FILE
+    HF_REPO=guideboardlabs/SenseNova-Loop-9B-GGUF
+    HF_REVISION=5cf786036589460866c676ab515bb7f4dd5790a4
+    MODEL_FILE="SenseNova-Loop-9B-$1.gguf"
     HAS_MTP=0
     case "$1" in
-        Q4_K_M) MODEL_SHA256=521696d7e148c71773826e41d3c5f12b4a5d25278dcbecf93a21d9848d7624a2; MODEL_SIZE=5628723360 ;;
-        Q4_0)   MODEL_SHA256=753998a3e0071c153d1b9528bce9040bbeb2dcece531b39748fe089fd4fb28e0; MODEL_SIZE=5325947040 ;;
-        Q3_K_M) MODEL_SHA256=02fa9b5c21ca4c60a8fac3fcbcfccbf2c87d5c6928be98de2666234cc251ba9e; MODEL_SIZE=4642406560 ;;
-        IQ3_M)
-            # IQ3_XXS weights with an imatrix, the MTP block included
-            HF_REPO=lavendercomputing/SenseNova-Loop-9B-Preview-GSQ-RCO-GGUF
-            HF_REVISION=9e69cbc6f541e0a84c1d09ed640f252e1544dcde
-            MODEL_FILE="SenseNova-Loop-9B-Preview-GSQ-RCO-IQ3_M.gguf"
-            MODEL_PATH="quant/$MODEL_FILE"
+        Q4_K_M) MODEL_SHA256=983a5899fe29c67a73953f40aa0219044aae80868f2de077f6adb004697b79da; MODEL_SIZE=5628723552 ;;
+        Q4_0)   MODEL_SHA256=0dfb63376db2a8b8239256467a2c042c97f3294c29cba5bb03d5ed818a73b80b; MODEL_SIZE=5325947232 ;;
+        Q3_K_M) MODEL_SHA256=7ca9d982004734502d36a2ae06bf714ae31ae24262806a27b80497573d11c869; MODEL_SIZE=4642406752 ;;
+        Q4_K_MTP)
+            # Mostly Q4_K and Q5_K, with an imatrix, and the MTP block in Q4_K
+            HF_REPO=drofn/SenseNova-Loop-9B-8GB-v3-GGUF
+            HF_REVISION=fc6a7b7d69ebead39488a0a00d450d9706ce928e
+            MODEL_FILE="SenseNova-Loop-9B-8GB-v3.gguf"
             HAS_MTP=1
-            MODEL_SHA256=fae1ce19cd2410306d128554cda7ab9fd27c25426afe2085ec35e3e809274392; MODEL_SIZE=5075013152 ;;
-        *) die "LOOP_QUANT must be Q4_K_M, Q4_0, Q3_K_M or IQ3_M, not $1" ;;
+            MODEL_SHA256=ea95f8977d051d9dbdb0ff7e46f1d8ee93deab5a66939c416b3dea371b143f8d; MODEL_SIZE=6194171072 ;;
+        *) die "LOOP_QUANT must be Q4_K_M, Q4_0, Q3_K_M or Q4_K_MTP, not $1" ;;
     esac
 }
 
@@ -94,7 +91,15 @@ abs_path() {
 
 # Q3_K_M where an 8 GB Mac's GPU has no room for more, Q4_K_M elsewhere
 quant_default() {
-    if [ -n "${LOOP_QUANT:-}" ]; then echo "$LOOP_QUANT" | tr 'a-z' 'A-Z'
+    if [ -n "${LOOP_QUANT:-}" ]; then
+        case "$(echo "$LOOP_QUANT" | tr 'a-z' 'A-Z')" in
+            # An .env from when this served the Preview, whose file with the MTP head was IQ3_M
+            IQ3_M)
+                echo "Note: the Preview's IQ3_M is gone. Using Q4_K_MTP, the full release's file with the MTP head." \
+                    "./loop use mtp keeps that in .env" >&2
+                echo Q4_K_MTP ;;
+            *) echo "$LOOP_QUANT" | tr 'a-z' 'A-Z' ;;
+        esac
     elif [ "$(mem_gb)" -le 11 ]; then echo Q3_K_M
     else echo Q4_K_M; fi
 }
@@ -103,7 +108,7 @@ load_config() {
     local key
     SHELL_QUANT=$(echo "${LOOP_QUANT:-}" | tr 'a-z' 'A-Z')   # asked for on this command line, unlike one in .env
     SHELL_OVERRIDES=""   # what the shell sets, which wins over what ./loop use writes to .env
-    for key in LOOP_QUANT LOOP_CTX LOOP_METAL_PORT LOOP_MTP; do
+    for key in LOOP_QUANT LOOP_CTX LOOP_MTP; do
         [ -z "${!key+x}" ] || SHELL_OVERRIDES="$SHELL_OVERRIDES $key"
     done
     load_env
@@ -123,11 +128,9 @@ load_config() {
     SANDBOX_EXEC=$(command -v sandbox-exec) || die "sandbox-exec not found: this needs macOS"
 }
 
-# The build in use: a folder of its own for each commit, and for each version of the Metal patch
+# The build in use: a folder of its own for each commit
 runtime_paths() {
-    METAL_PORT="${LOOP_METAL_PORT:-1}"
     RUNTIME_ID=${LLAMA_COMMIT:0:12}
-    if [ "$METAL_PORT" != 0 ]; then RUNTIME_ID="$RUNTIME_ID-metal-$(shasum -a 256 "$METAL_PATCH" | cut -c 1-8)"; fi
     LLAMA_DIR="$RUNTIME/llama/$RUNTIME_ID"
     LLAMA_SERVER="$LLAMA_DIR/llama-server"
     LLAMA_TESTS="$LLAMA_DIR/test-backend-ops"
@@ -200,25 +203,19 @@ download() {
     mv "$part" "$dest"
 }
 
-# Fetches the pinned commit, checks that it is the one asked for, applies the Metal patch, and builds llama-server from
-# it: one static binary with Metal's shaders inside, and without the web UI, which the build would download. With the
-# patch, it also builds test-backend-ops, which compares the patch's kernels with the CPU's. The build runs in
-# sandbox/build.sb, with a clean environment: no network, and it writes only its own folder and the compiler's caches.
-# LOOP_BUILD_SANDBOX=0 builds without the sandbox, and LOOP_METAL_PORT=0 without the patch.
+# Fetches the pinned commit, checks that it is the one asked for, and builds llama-server from it: one static binary with
+# Metal's shaders inside, and without the web UI, which the build would download. It also builds test-backend-ops, which
+# compares the fork's Metal kernels with the CPU's for ./loop doctor. The build runs in sandbox/build.sb, with a clean
+# environment: no network, and it writes only its own folder and the compiler's caches. LOOP_BUILD_SANDBOX=0 builds
+# without the sandbox.
 build_llama() {
-    local cache temp src cmake_bin tests=OFF targets=(llama-server) run=()
+    local cache temp src cmake_bin targets=(llama-server test-backend-ops) run=()
     echo "Building llama.cpp's SenseNova Loop fork at $RUNTIME_ID. This takes a few minutes."
     if [ ! -d "$LLAMA_SRC/.git" ]; then rm -rf "$LLAMA_SRC"; git init -q "$LLAMA_SRC"; fi
     git -C "$LLAMA_SRC" fetch -q --depth 1 "$LLAMA_REPO" "$LLAMA_COMMIT"
     git -C "$LLAMA_SRC" -c advice.detachedHead=false checkout -q --force FETCH_HEAD
     [ "$(git -C "$LLAMA_SRC" rev-parse HEAD)" = "$LLAMA_COMMIT" ] || die "the fork's checkout is not $LLAMA_COMMIT"
     git -C "$LLAMA_SRC" clean -qfdx -e build
-    if [ "$METAL_PORT" != 0 ]; then
-        git -C "$LLAMA_SRC" apply --check "$METAL_PATCH" 2>/dev/null \
-            || die "the Metal patch does not apply to $LLAMA_COMMIT. ./loop use cpu builds without it"
-        git -C "$LLAMA_SRC" apply "$METAL_PATCH"
-        tests=ON; targets+=(test-backend-ops)
-    fi
     cache=$(cd "$(getconf DARWIN_USER_CACHE_DIR)" && pwd -P)
     temp=$(cd "$(getconf DARWIN_USER_TEMP_DIR)" && pwd -P)
     src=$(cd "$LLAMA_SRC" && pwd -P)
@@ -230,7 +227,7 @@ build_llama() {
         "LANG=${LANG:-en_US.UTF-8}" ${run[@]+"${run[@]}"})
     ( cd "$src" \
         && "${run[@]}" "$cmake_bin" -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
-            -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS="$tests" \
+            -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=ON \
             -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
         && "${run[@]}" "$cmake_bin" --build build --target "${targets[@]}" -j "$(sysctl -n hw.ncpu)" ) \
         || die "the build failed. If the sandbox refused something, LOOP_BUILD_SANDBOX=0 ./loop setup builds without it"
@@ -254,7 +251,7 @@ cmd_setup() {
 
     if [ ! -x "$LLAMA_SERVER" ]; then build_llama; fi
 
-    download "https://huggingface.co/$HF_REPO/resolve/$HF_REVISION/$MODEL_PATH" \
+    download "https://huggingface.co/$HF_REPO/resolve/$HF_REVISION/$MODEL_FILE" \
         "$MODEL_DIR/$MODEL_FILE" "$MODEL_SHA256" "$MODEL_SIZE"
 
     # Install scripts would run outside the sandbox, so they are not run
@@ -264,6 +261,18 @@ cmd_setup() {
         npm install -g --no-fund --no-audit --ignore-scripts --prefix "$PI_DIR" "$PI_PACKAGE@$PI_VERSION"
         echo "$PI_VERSION" > "$PI_DIR/.version"
     fi
+    preview_note
+}
+
+# This served the Preview before. Its files are several GB, and nothing here reads them any more
+preview_note() {
+    local f
+    for f in "$MODEL_DIR"/SenseNova-Loop-9B-Preview-*.gguf; do
+        [ -f "$f" ] || continue
+        echo "Note: the Preview's files, SenseNova-Loop-9B-Preview-*.gguf, are still in $MODEL_DIR. ./loop does not use" \
+            "them now, so you can delete them"
+        return 0
+    done
 }
 
 require_setup() {
@@ -342,8 +351,9 @@ cmd_up() {
             $(sampling_args)
             --jinja --reasoning-format deepseek --reasoning-budget "$(reasoning_budget_default)"
             --parallel 1 --cache-ram "$(cache_ram_default)" --no-webui)
-        # The model's own MTP head drafts the next token, and the model checks it in the same pass as the one before
-        if mtp_on; then args+=(--spec-type draft-mtp); fi
+        # The model's own MTP head drafts the next two tokens, and the model checks them in the same pass as the one
+        # before. Two, as in the published measurements of this fork
+        if mtp_on; then args+=(--spec-type draft-mtp --spec-draft-n-max 2); fi
         # shellcheck disable=SC2206  # split into words on purpose
         args+=(${LOOP_SERVER_ARGS:-})
         server_sandbox
@@ -423,8 +433,8 @@ agent_run() {
 cmd_models() {
     local q state running=""
     if server_pid >/dev/null; then running=$(cat "$MODEL_MARKER" 2>/dev/null || true); fi
-    echo "SenseNova Loop 9B Preview"
-    printf '  %-8s %-9s %s\n' QUANT WEIGHTS FILE
+    echo "SenseNova Loop 9B"
+    printf '  %-9s %-9s %s\n' QUANT WEIGHTS FILE
     for q in $QUANTS; do
         load_quant "$q"
         state="not downloaded"
@@ -432,13 +442,14 @@ cmd_models() {
         if [ "$q" = "$QUANT" ]; then state="$state, selected"; fi
         if [ "$q" = "${running%% *}" ]; then state="$state, running"; fi
         if [ "$HAS_MTP" = 1 ]; then state="$state; has the MTP head"; fi
-        printf '  %-8s %-9s %s (%s)\n' "$q" "$(( MODEL_SIZE / 1000000 )) MB" "$MODEL_FILE" "$state"
+        printf '  %-9s %-9s %s (%s)\n' "$q" "$(( MODEL_SIZE / 1000000 )) MB" "$MODEL_FILE" "$state"
     done
     load_quant "$QUANT"
     echo
-    echo "Build: $RUNTIME_ID, with the routing on $([ "$METAL_PORT" = 0 ] && echo the CPU || echo Metal)"
+    echo "Build: $RUNTIME_ID"
     if [ "$HAS_MTP" = 1 ]; then echo "MTP: $(mtp_on && echo on || echo off, with ./loop use nomtp)"; fi
-    echo "To switch: ./loop use Q4_0, a context (32K, or auto), cpu or metal for the routing, or mtp, in any combination"
+    echo "To switch: ./loop use Q4_0, a context (32K, or auto), or mtp, in any combination"
+    preview_note
 }
 
 # Sets KEY=VALUE in .env, in place of the first KEY= line, or at the end
@@ -472,28 +483,27 @@ fit_warning() {
     fi
 }
 
-# ./loop use [Q4_K_M|Q4_0|Q3_K_M] [32K|32768|auto] [metal|cpu], in any order: builds and downloads what that needs
-# while the running server keeps serving, keeps the choice in .env, and restarts the server with it. If the new server
-# does not start, .env and the previous server come back. metal and cpu choose the build with or without the Metal
-# patch, which runs the model's routing on the GPU or the CPU.
+# ./loop use [Q4_K_M|Q4_0|Q3_K_M|Q4_K_MTP] [32K|32768|auto] [mtp|nomtp], in any order: builds and downloads what that
+# needs while the running server keeps serving, keeps the choice in .env, and restarts the server with it. If the new
+# server does not start, .env and the previous server come back.
 cmd_use() {
-    local arg up quant="" ctx="" ctx_set=0 port="" mtp=""
-    [ $# -gt 0 ] || die "use: name a quant (Q4_K_M, Q4_0, Q3_K_M or IQ3_M), a context (32K, or auto), metal or cpu, or mtp or nomtp"
+    local arg up quant="" ctx="" ctx_set=0 mtp=""
+    [ $# -gt 0 ] || die "use: name a quant (Q4_K_M, Q4_0, Q3_K_M or Q4_K_MTP), a context (32K, or auto), or mtp or nomtp"
     for arg in "$@"; do
         up=$(echo "$arg" | tr 'a-z' 'A-Z')
         case "$up" in
             Q4_K_M|Q4KM|Q4_0|Q3_K_M|Q3KM) quant=$(echo "$up" | sed 's/^Q\([0-9]\)KM$/Q\1_K_M/') ;;
-            IQ3_M|IQ3M) quant=IQ3_M ;;
-            MTP) quant=${quant:-IQ3_M}; mtp=1 ;;
+            Q4_K_MTP) quant=Q4_K_MTP ;;
+            IQ3_M|IQ3M) die "use: IQ3_M was the Preview's. The full release's file with the MTP head is Q4_K_MTP" ;;
+            MTP) quant=${quant:-Q4_K_MTP}; mtp=1 ;;
             NOMTP) mtp=0 ;;
             AUTO) ctx=""; ctx_set=1 ;;
-            METAL) port=1 ;;
-            CPU|NOMETAL) port=0 ;;
+            METAL|CPU|NOMETAL) die "use: $arg is gone, as the runtime now has Metal kernels of its own" ;;
             *)
-                [[ $up =~ ^[0-9]+K?$ ]] || die "use: $arg is not a quant, a context, metal or cpu, or mtp or nomtp"
+                [[ $up =~ ^[0-9]+K?$ ]] || die "use: $arg is not a quant, a context, or mtp or nomtp"
                 ctx=$(( 10#${up%K} ))
                 if [ "${up%K}" != "$up" ]; then ctx=$(( ctx * 1024 )); fi
-                if [ "$ctx" -lt 2048 ] || [ "$ctx" -gt 262144 ]; then die "use: a context of 2K to 256K, not $arg"; fi
+                if [ "$ctx" -lt 2048 ] || [ "$ctx" -gt 524288 ]; then die "use: a context of 2K to 512K, not $arg"; fi
                 ctx_set=1 ;;
         esac
     done
@@ -508,20 +518,18 @@ cmd_use() {
     elif server_healthy; then
         die "something other than ./loop serves port $PORT; stop it first"
     fi
-    local old_quant=$QUANT old_ctx=${served_ctx:-${LOOP_CTX:-}} old_port=$METAL_PORT old_mtp=${LOOP_MTP:-1}
+    local old_quant=$QUANT old_ctx=${served_ctx:-${LOOP_CTX:-}} old_mtp=${LOOP_MTP:-1}
     if [ -n "$running" ]; then
         old_quant=${running%% *}
-        case "$running" in *-metal-*) old_port=1 ;; *" "*) old_port=0 ;; esac
         case "$running" in *" nomtp") old_mtp=0 ;; *" mtp") old_mtp=1 ;; esac
     fi
 
     QUANT=${quant:-$QUANT}
     if [ "$ctx_set" = 1 ]; then LOOP_CTX=$ctx; fi
-    LOOP_METAL_PORT=${port:-$METAL_PORT}
     LOOP_MTP=${mtp:-${LOOP_MTP:-1}}
-    export LOOP_QUANT="$QUANT" LOOP_CTX="${LOOP_CTX:-}" LOOP_METAL_PORT LOOP_MTP
+    export LOOP_QUANT="$QUANT" LOOP_CTX="${LOOP_CTX:-}" LOOP_MTP
     load_quant "$QUANT"
-    if [ "$mtp" = 1 ] && [ "$HAS_MTP" != 1 ]; then die "use: $QUANT has no MTP head; IQ3_M has one"; fi
+    if [ "$mtp" = 1 ] && [ "$HAS_MTP" != 1 ]; then die "use: $QUANT has no MTP head; Q4_K_MTP has one"; fi
     runtime_paths
     fit_warning
     require_setup
@@ -529,7 +537,6 @@ cmd_use() {
     cp "$ROOT/.env" "$STATE/env.previous"
     env_set LOOP_QUANT "$QUANT"
     if [ "$ctx_set" = 1 ]; then env_set LOOP_CTX "$ctx"; fi
-    if [ -n "$port" ]; then env_set LOOP_METAL_PORT "$port"; fi
     if [ -n "$mtp" ]; then env_set LOOP_MTP "$mtp"; fi
     if [ -n "$SHELL_OVERRIDES" ]; then
         echo "Note: your shell sets$SHELL_OVERRIDES, which wins over .env, so other commands will not see this choice." \
@@ -551,12 +558,12 @@ cmd_use() {
     cp "$STATE/env.previous" "$ROOT/.env"
     if [ "$was_running" = 1 ]; then
         echo "Starting $old_quant again" >&2
-        LOOP_QUANT="$old_quant" LOOP_CTX="$old_ctx" LOOP_METAL_PORT="$old_port" LOOP_MTP="$old_mtp" "$ROOT/loop" up >&2 || true
+        LOOP_QUANT="$old_quant" LOOP_CTX="$old_ctx" LOOP_MTP="$old_mtp" "$ROOT/loop" up >&2 || true
     fi
     die "$QUANT did not start, so .env is as it was. Its log: $STATE/server.failed.log"
 }
 
-CTX_SIZES="8192 16384 32768 65536 131072 262144"
+CTX_SIZES="8192 16384 32768 65536 131072 262144 524288"
 
 # ./loop ctx: each context size, with the memory it needs for the selected quant, and a choice of one, which use then
 # serves and keeps in .env. ./loop ctx 32K, or auto, chooses without the list. The choice is read from the terminal,
@@ -634,23 +641,19 @@ lists_metal() {
     echo "$devices" | grep -qiE 'metal|mtl'
 }
 
-# The patch's Metal kernels against the CPU's, with test-backend-ops in the server's sandbox: every case must pass on
-# Metal, none may be left to the CPU
+# The fork's Metal kernels for this model against the CPU's, with test-backend-ops in the server's sandbox: every case
+# must pass on Metal, none may be left to the CPU. The routing has 18 cases, and the linear attention's state as MTP
+# keeps it has 7
 check_metal_kernels() {
     local out ok
-    if [ "$METAL_PORT" = 0 ]; then
-        echo "  note  the mHC routing runs on the CPU, in a build without the Metal patch. ./loop use metal switches"
-        return
-    fi
     server_sandbox "$LLAMA_TESTS"
-    out=$("${SERVER_SANDBOX[@]}" "$LLAMA_TESTS" test -b MTL0 -o MHC_ROUTE,MHC_MERGE 2>&1) || true
-    ok=$(printf '%s\n' "$out" | grep -cE 'MHC_(ROUTE|MERGE)\(.*OK' || true)
-    expect_ok "the Metal routing kernels match the CPU's ($ok of 16 cases)" \
-        sh -c '[ "$1" = 16 ] && ! printf "%s\n" "$2" | grep -qE "FAIL|not supported"' _ "$ok" "$out"
-    if [ "$ok" != 16 ]; then
+    out=$("${SERVER_SANDBOX[@]}" "$LLAMA_TESTS" test -b MTL0 -o MHC_ROUTE,MHC_MERGE,GATED_DELTA_NET_LAZY 2>&1) || true
+    ok=$(printf '%s\n' "$out" | grep -cE '(MHC_ROUTE|MHC_MERGE|GATED_DELTA_NET_LAZY)\(.*OK' || true)
+    expect_ok "the Metal kernels for this model match the CPU's ($ok of 25 cases)" \
+        sh -c '[ "$1" = 25 ] && ! printf "%s\n" "$2" | grep -qE "FAIL|not supported"' _ "$ok" "$out"
+    if [ "$ok" != 25 ]; then
         echo "        test-backend-ops says:"
-        printf '%s\n' "$out" | grep -E 'MHC_|FAIL|rror|supported' | tail -n 12 | sed 's/^/        /' || true
-        echo "        ./loop use cpu switches to a build without the patch, with the routing on the CPU"
+        printf '%s\n' "$out" | grep -E 'MHC_|GATED_|FAIL|rror|supported' | tail -n 12 | sed 's/^/        /' || true
     fi
     server_sandbox
 }
@@ -844,7 +847,7 @@ cmd_check() {
         fi
     fi
 
-    # A preview model may get the tool syntax wrong at times, so a miss is a warning
+    # A small model may get the tool syntax wrong at times, so a miss is a warning
     echo 'Read the file notes.txt in the current folder.' > "$f"
     chat "$f" 512 false '{"tools": [{"type": "function", "function": {"name": "read_file",
         "description": "Read a text file", "parameters": {"type": "object",
@@ -938,9 +941,9 @@ Usage: ./loop [command]
   pi        set up if needed, start the server, open pi (the default); arguments go to pi
   setup     check the tools, build llama.cpp's SenseNova Loop fork, download the model and pi
   models    list the quants, and which is downloaded, selected and running
-  use       switch the server, and keep the choice: ./loop use Q4_0, a context (32K or auto), cpu or metal for the
-            routing, or mtp (IQ3_M, with MTP drafting) or nomtp. Builds and downloads what is missing, and brings the
-            old server back if the new one fails
+  use       switch the server, and keep the choice: ./loop use Q4_0, a context (32K or auto), or mtp (Q4_K_MTP, with
+            MTP drafting) or nomtp. Builds and downloads what is missing, and brings the old server back if the new
+            one fails
   ctx       choose the context size from a list, with the memory each needs; or ./loop ctx 32K
   up        start the server in the background and wait until it is ready
   down      stop the server

@@ -16,8 +16,6 @@
 
 - **"the fork's checkout is not ...":** git fetched something other than the pinned commit. Delete `.runtime/llama-src`
   and run setup again. If it happens again, do not build it.
-- **"the Metal patch does not apply":** the pinned commit and the patch no longer match, which happens only if one was
-  changed without the other. `./loop use cpu` builds without the patch.
 - **A network error during the build:** the build tried to download something, which its sandbox refuses. Report it, with
   the line it failed on.
 
@@ -33,10 +31,9 @@ Then allow the path or service in [`sandbox/server.sb`](../sandbox/server.sb) or
 as narrowly as you can.
 
 - **"sees Metal without a sandbox" fails:** the problem is the build, or the Mac, and not the sandbox. If the server log
-  says a Metal library failed to build, a kernel did not compile: `./loop use cpu` switches to the build without the
-  Metal patch. Please report it, with the log.
-- **"the Metal routing kernels match the CPU's" fails:** the patch's kernels compiled, but disagree with the CPU's on some
-  case. Do not use the patched build: `./loop use cpu`. Please report it, with doctor's output.
+  says a Metal library failed to build, a kernel did not compile. Please report it, with the log.
+- **"the Metal kernels for this model match the CPU's" fails:** the kernels compiled, but disagree with the CPU's on some
+  case, so the model's answers may be wrong. See [Metal](metal.md#if-it-fails).
 - **Only "sees Metal in the sandbox" fails:** the server's profile is missing something Metal needs.
 - **"it can run a program at all" fails:** `sandbox-exec` could not use the profile. Run it by hand to see the error.
 - **A refusal check reports "it was allowed":** the sandbox is not doing its job. Do not rely on it until that is fixed.
@@ -45,6 +42,8 @@ as narrowly as you can.
 
 `./loop up` prints the end of the log, and the whole of it is in `.state/server.log`.
 
+- **A missing key or tensor, such as `mhc.layer_kinds`:** the file is in the layout of SenseNova's own GGUFs, which this
+  fork cannot load. Use the quants that `./loop models` lists.
 - **"unknown model architecture: 'sensenova_loop'":** that is a llama-server other than the fork's. Delete `.runtime/llama`
   and run `./loop setup`.
 - **Out of memory:** use a smaller context or quant, for example `./loop use Q3_K_M 16K`. See [memory](model.md#memory).
@@ -53,8 +52,8 @@ as narrowly as you can.
 
 ## MTP
 
-- **The server stops while loading, with `IQ3_M` and MTP:** the fork has not been run with the MTP head before. Try
-  `./loop use nomtp`. If that loads, MTP is the cause: please report it, with the end of `.state/server.log`.
+- **The server stops while loading, with `Q4_K_MTP` and MTP:** this has been run on CUDA, but not on a Mac that we know of.
+  Try `./loop use nomtp`. If that loads, MTP is the cause: please report it, with the end of `.state/server.log`.
 - **`./loop check` fails only with MTP:** the same, with `./loop use nomtp` to compare.
 - **It is not faster:** `./loop bench` shows how many drafts are accepted. Below about half, drafting costs more than it
   saves; `./loop use nomtp`.
@@ -67,8 +66,6 @@ small too. Use a larger context if you have the memory, or lower the thinking le
 
 ## It is slow
 
-- Run `./loop models` to see the build: with `./loop use cpu`, the routing runs on the CPU, many times per token. See
-  [Metal](metal.md).
 - Check for Low Power Mode, which throttles inference hard (System Settings, Battery).
 - A long first prompt takes a while to read: `./loop bench` shows how fast your Mac reads one. Thinking at the `high`
   level can take minutes before the answer starts.
@@ -97,5 +94,6 @@ server on a port outside `LOOP_PORTS` is not found, and the sandbox will not let
 
 ## Malformed tool calls
 
-`./loop check` warns when a test tool call comes out malformed. The model is a preview. Try again, or with thinking on.
+`./loop check` warns when a test tool call comes out malformed. A small model gets it wrong at times.
+Try again, or with thinking on.
 If it happens often, report it with the request, from `.state/server.log`.

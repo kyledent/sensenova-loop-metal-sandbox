@@ -237,11 +237,10 @@ built from a pinned commit, but pi's dependencies are not.
 
 - **Read the fork before you build it.** The runtime is a small, new fork with no releases, and its build runs its code
   on your Mac. The build runs in its own sandbox, with no network and no writes outside its folder, but it can still put
-  whatever it likes into the server binary, which the server's sandbox then contains. Its two commits are on
-  [GitHub](https://github.com/GuideboardLabs/llama.cpp-sensenova-loop/commits/sensenova-loop), as patches in
-  `sensenova/patches/`. Moving to upstream llama.cpp once it supports the architecture would remove this risk.
-- **The Metal patch is this repository's code,** in [`patches/`](../patches), applied to the fork before the build. It
-  only adds kernels, their dispatch, and test cases. Read it as you would the fork's commits.
+  whatever it likes into the server binary, which the server's sandbox then contains. It adds about two dozen
+  commits to llama.cpp, by several people:
+  [this comparison](https://github.com/GuideboardLabs/llama.cpp-sensenova-loop/compare/aa588a346...e03f562a3) shows them
+  all. Moving to upstream llama.cpp once it supports the architecture would remove this risk.
 - **Lock pi's dependencies.** Commit a `package-lock.json`, and install it with `npm ci --ignore-scripts`, so a new release of
   a dependency cannot arrive unnoticed.
 - **Move off the deprecated package.** npm marks `@mariozechner/pi-coding-agent` as deprecated, in favor of

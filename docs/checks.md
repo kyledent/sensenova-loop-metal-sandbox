@@ -18,7 +18,7 @@ long prompts, so on a 16 GB Mac the whole run can take several minutes.
 |---|---|---|---|
 | It answers with thinking off | A short question, with thinking off as the extension sends it | `off` in pi | Look in `.state/server.log` |
 | Thinking stays within its budget | A question with a 256-token budget | pi's thinking levels differ by budget alone, through llama.cpp's `thinking_budget_tokens` | The budget is not applied, so every level thinks as long as it likes. Report it, with the runtime's commit |
-| A tool call is well formed | A request with one tool, `read_file` | pi works through tool calls | A warning, not a failure: the model is a preview. Try again, or try thinking on |
+| A tool call is well formed | A request with one tool, `read_file` | pi works through tool calls | A warning, not a failure: a small model gets it wrong at times. Try again, or try thinking on |
 | It reads a prompt of 85% of the context | Text filling 85% of the context | A long session must fit in memory and be read | Usually memory: `./loop use 16K`, a smaller quant, or a lower `LOOP_CACHE_RAM` |
 | An overflow is reported in the words pi recognizes | A prompt longer than the context | pi compacts and retries once when a request overflows, but only if the error matches its pattern for llama.cpp | pi will show the error instead of compacting. The runtime's wording has changed: report it |
 | A compaction summary fits its output limit | A long conversation, then a request for a summary, as pi sends it | pi's summaries skip the extension, so they use the server's thinking budget, and thinking counts against the summary's output limit | Lower `LOOP_REASONING_BUDGET` |
@@ -49,8 +49,7 @@ kernels. Prompts are new each time, so the prompt cache does not help, as in a f
 
 Each result is added to `.state/bench.jsonl`, with the quant, the context, the runtime's commit, the Mac, its chip, its
 memory and the macOS version, so you can compare runs, for example before and after a change of context or of runtime.
-There are no published figures for this model on a Mac yet, so results are welcome. See [Metal](metal.md) for why
-they matter.
+There are no published figures for this setup on a Mac that we know of, so results are welcome.
 
 Speed varies with what else the Mac is doing, its temperature and Low Power Mode. Close other heavy apps, and run it
 twice if the numbers look off.

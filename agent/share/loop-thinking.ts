@@ -1,4 +1,4 @@
-// pi requests for SenseNova Loop 9B Preview. loop-detect installs this file as ~/.pi/agent/extensions/loop-thinking.ts.
+// pi requests for SenseNova Loop 9B. loop-detect installs this file as ~/.pi/agent/extensions/loop-thinking.ts.
 //
 // pi's qwen-chat-template format sends only chat_template_kwargs.enable_thinking, so every level would think the same
 // way. The model's chat template has no reasoning effort, so this adds the one thing that tells the levels apart:

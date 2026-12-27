@@ -62,7 +62,7 @@ LOOP_AGENT_NETWORK=open ./loop
 one.
 
 - **The runtime** is the fork's source at a pinned commit. git checks that the checkout is that commit, whose hash covers
-  every file in it, then applies this repository's [Metal patch](metal.md), and the build runs in its sandbox. If the
+  every file in it, and the build runs in its sandbox. If the
   build's sandbox refuses something the compiler needs on your Mac, `LOOP_BUILD_SANDBOX=0 ./loop setup` builds without
   it.
 - **The model** is pinned to a commit of its Hugging Face repository, and verified against a SHA-256 checksum in the `loop`
